@@ -4,160 +4,177 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-20+-green)](https://nodejs.org/)
 
-> Production-grade HTTP gateway for LLM providers with reliability controls
+Production LLM gateway for routing chat completions through OpenAI or Anthropic with deterministic request handling, retry policy, circuit breakers, rate limits, idempotency, schema validation, structured logs, OpenAPI, and tests.
 
-Fastify-based TypeScript service providing a unified interface for OpenAI and Anthropic with:
+![Reliability control plane](docs/assets/reliability-control-plane.svg)
 
-- ⚡ Exponential backoff retries
-- 🔌 Circuit breakers (Opossum)
-- 🚦 Rate limiting per IP
-- 🔑 Idempotency key support
-- 📊 Pino structured logging
-- ✅ Zod schema validation
-- 🛡️ Configurable timeouts
-- 📖 OpenAPI 3.0 spec
-- 📈 **Prometheus metrics** - request latency, error rates, cache hit ratio
-- 🔄 **Request coalescing** - dedupe concurrent identical requests
+## What This Proves
+
+| Capability | Implementation | Proof |
+| --- | --- | --- |
+| Fastify HTTP API | `src/server.ts`, `src/routes/chat.ts`, `src/routes/health.ts` | `/health`, `/v1/chat/completions` |
+| OpenAI and Anthropic abstraction | `src/providers/*`, `src/services/llm-service.ts` | Provider selected by request body or `DEFAULT_PROVIDER` |
+| Retries | `src/services/retry.ts` | Unit tests cover backoff and retryable failures |
+| Circuit breakers | `src/services/circuit-breaker.ts`, `opossum` | Unit tests cover open, half-open, fallback behavior |
+| Rate limits | `src/middleware/rate-limit.ts` | Per-IP headers and `429` response |
+| Idempotency | `src/services/idempotency.ts` | `X-Idempotency-Key` returns cached response with `X-Cached: true` |
+| Schemas | `src/schemas/request.ts`, `zod` | Invalid requests return `400` with validation details |
+| OpenAPI | `openapi.yaml` | Documents headers, request body, responses, and errors |
+| Tests | `tests/unit`, `tests/integration`, `tests/chaos`, `tests/benchmark` | `npm test`, `npm run typecheck` |
+
+Metrics and request coalescing modules are present under `src/middleware/metrics.ts` and `src/services/request-coalescing.ts`. Wire `metricsRoutes` and coalescing into `buildServer()` before advertising `/metrics` or upstream request dedupe as live API behavior.
 
 ## Quick Start
 
 ```bash
-# Install
 npm install
 
-# Configure
 export OPENAI_API_KEY=sk-...
 export ANTHROPIC_API_KEY=sk-ant-...
+export DEFAULT_PROVIDER=openai
 
-# Run
 npm run dev
-
-# Test
-npm test
 ```
 
-## Usage
+Health check:
 
 ```bash
-curl -X POST http://localhost:3000/v1/chat/completions \
+curl -i http://localhost:3000/health
+```
+
+Chat completion through the default provider:
+
+```bash
+curl -i http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -H "X-Idempotency-Key: my-request-123" \
+  -H "X-Request-Id: demo-req-001" \
+  -H "X-Idempotency-Key: demo-chat-001" \
   -d '{
     "model": "gpt-4o-mini",
-    "messages": [{"role": "user", "content": "Hello!"}]
+    "provider": "openai",
+    "temperature": 0,
+    "messages": [
+      {
+        "role": "system",
+        "content": "Return compact JSON only."
+      },
+      {
+        "role": "user",
+        "content": "Summarize why idempotency matters in one sentence."
+      }
+    ]
   }'
 ```
 
-## Configuration
+Run the same request again with the same `X-Idempotency-Key` to exercise the cache path. The gateway returns the cached response and adds `X-Cached: true`.
 
-| Env Var | Default | Description |
-|---------|---------|-------------|
-| `PORT` | 3000 | Server port |
-| `OPENAI_API_KEY` | - | OpenAI API key |
-| `ANTHROPIC_API_KEY` | - | Anthropic API key |
-| `DEFAULT_PROVIDER` | openai | Default LLM provider |
-| `RATE_LIMIT_MAX` | 100 | Requests per window |
-| `RATE_LIMIT_WINDOW_MS` | 60000 | Window duration |
-| `RETRY_MAX_ATTEMPTS` | 3 | Max retry attempts |
-| `IDEMPOTENCY_TTL_MS` | 3600000 | Cache TTL (1hr) |
-
-## Metrics
-
-Access Prometheus metrics at `/metrics`:
-
-```
-curl http://localhost:3000/metrics
-```
-
-Available metrics:
-- `llm_gateway_http_request_duration_seconds` - HTTP request latency histogram
-- `llm_gateway_http_requests_total` - Total HTTP requests counter
-- `llm_gateway_provider_latency_seconds` - LLM provider latency
-- `llm_gateway_tokens_total` - Token usage by provider/model
-- `llm_gateway_cache_hits_total` / `cache_misses_total` - Cache hit ratio
-- `llm_gateway_circuit_breaker_state` - Circuit breaker state gauge
-- `llm_gateway_rate_limit_exceeded_total` - Rate limit events
-
-## Architecture
-
-```
-┌─────────────┐     ┌──────────────┐     ┌─────────────┐
-│   HTTP      │────▶│   Service    │────▶│  Provider   │
-│  (Fastify)  │     │   Layer      │     │   Layer     │
-└─────────────┘     └──────────────┘     └─────────────┘
-       │                   │                     │
-       ▼                   ▼                     ▼
-   Zod Validation    Idempotency         OpenAI/Anthropic
-   Request ID        Rate Limit           SDK Interface
-   Logging           Circuit Breaker
-                     Retries
-```
-
-## API Documentation
-
-See [openapi.yaml](./openapi.yaml) for the full OpenAPI 3.0 specification.
-
-### Endpoints
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/health` | Health check |
-| POST | `/v1/chat/completions` | Create chat completion |
-
-### Response Headers
-
-All responses include:
-- `X-Request-Id`: Unique request identifier for tracing
-- `X-RateLimit-Limit`: Requests per rate limit window
-- `X-RateLimit-Remaining`: Remaining requests in current window
-- `X-RateLimit-Reset`: ISO timestamp when rate limit resets
-- `X-Cached`: `true` if response was served from idempotency cache
-
-## Testing
+Validation smoke test, no provider key required:
 
 ```bash
-# Run all tests
-npm test
-
-# Run with coverage
-npm run test:coverage
-
-# Type check
-npm run typecheck
-
-# Run specific test suites
-npm test -- chaos
-npm test -- benchmark
+curl -i http://localhost:3000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"invalid":"schema"}'
 ```
 
-### Test Suites
+Expected status: `400`.
 
-- **Unit tests**: Provider mocks, retry logic, circuit breaker, rate limiter, idempotency cache, schema validation
-- **Integration tests**: End-to-end API tests
-- **Chaos tests**: Malformed input, rate limiting, idempotency behavior
-- **Benchmarks**: Latency percentiles (p50/p95/p99) under load
+## API Surface
 
-## Reliability Features
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness and uptime |
+| `POST` | `/v1/chat/completions` | Provider-neutral chat completion |
 
-### Retries
-- Exponential backoff with configurable max attempts
-- Smart retry detection (429, 5xx errors)
-- Configurable initial delay and max delay
+Core request fields:
 
-### Circuit Breaker
-- Automatic circuit opening after error threshold
-- Half-open state for recovery testing
-- Fallback responses when circuit is open
+| Field | Required | Notes |
+| --- | --- | --- |
+| `model` | Yes | OpenAI or Anthropic model id |
+| `messages` | Yes | `system`, `user`, or `assistant` messages |
+| `provider` | No | `openai` or `anthropic`; defaults to `DEFAULT_PROVIDER` |
+| `temperature` | No | `0` to `2`; use `0` for deterministic demos |
+| `maxTokens` | No | Provider max token cap |
+| `timeout` | No | Request timeout in milliseconds |
 
-### Rate Limiting
-- Per-IP sliding window rate limiting
-- Configurable window size and request limit
-- Standard rate limit headers in responses
+Response headers:
 
-### Idempotency
-- Cache responses by idempotency key
-- 1-hour TTL (configurable)
-- Prevents duplicate processing
+| Header | Why it matters |
+| --- | --- |
+| `X-Request-Id` | Trace one request through logs and client retries |
+| `X-RateLimit-Limit` | Current window size |
+| `X-RateLimit-Remaining` | Remaining requests in this window |
+| `X-RateLimit-Reset` | Reset timestamp |
+| `X-Cached` | Present when idempotency cache served the response |
+
+See [openapi.yaml](./openapi.yaml) for the full OpenAPI 3.0 contract.
+
+## Failure Modes
+
+| Failure mode | Gateway behavior | Client action |
+| --- | --- | --- |
+| Invalid JSON shape | `400` validation error with Zod details | Fix the payload before retrying |
+| Rate limit exceeded | `429` plus `retryAfter` and rate limit headers | Back off until reset |
+| Provider transient failure | Retry with exponential backoff for retryable errors | Keep the same idempotency key when retrying |
+| Provider outage | Circuit breaker opens after threshold | Fail over by sending `provider` for another configured backend |
+| Duplicate client retry | Same `X-Idempotency-Key` returns cached response | Reuse keys for retry-safe writes |
+| Unknown provider | Request fails with server error today | Prefer `openai` or `anthropic`; harden this to `400` before public multi-tenant use |
+
+## Configuration
+
+| Env var | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP listen port |
+| `OPENAI_API_KEY` | none | OpenAI API key |
+| `ANTHROPIC_API_KEY` | none | Anthropic API key |
+| `DEFAULT_PROVIDER` | `openai` | Provider used when request omits `provider` |
+| `RATE_LIMIT_MAX` | `100` | Requests per window per IP |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit window duration |
+| `IDEMPOTENCY_TTL_MS` | `3600000` | Response cache TTL |
+
+Retry defaults are currently encoded in `src/services/llm-service.ts`: `3` attempts, `100ms` initial delay, `5000ms` max delay, factor `2`.
+
+## Tests
+
+```bash
+npm test
+npm run typecheck
+npm run test:coverage
+```
+
+Focused suites:
+
+```bash
+npm test -- tests/unit/services/retry.test.ts
+npm test -- tests/unit/services/circuit-breaker.test.ts
+npm test -- tests/integration/chat-api.test.ts
+npm test -- tests/chaos/chaos.test.ts
+```
+
+## Deploy And Docker Smoke
+
+The committed runtime entrypoint is:
+
+```bash
+npm ci
+npm run typecheck
+npm test
+npm start
+```
+
+Reproducible Docker smoke without adding a Dockerfile:
+
+```bash
+docker run --rm -p 3000:3000 \
+  -e OPENAI_API_KEY="$OPENAI_API_KEY" \
+  -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
+  -e DEFAULT_PROVIDER=openai \
+  -v "$PWD":/app \
+  -w /app \
+  node:20-bookworm \
+  bash -lc "npm ci && npm run typecheck && npm test -- --run && npm start"
+```
+
+Before claiming a production container artifact, add a committed `Dockerfile`, run the same typecheck/test gate during image build, and smoke `/health` from the built image.
 
 ## License
 
