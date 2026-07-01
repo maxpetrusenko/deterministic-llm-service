@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { ZodError } from 'zod';
 import { ChatCompletionRequestSchema, ChatCompletionResponseSchema } from '../schemas/request.js';
 import { LLMService } from '../services/llm-service.js';
 import { IdempotencyCache } from '../services/idempotency.js';
@@ -52,11 +53,10 @@ export async function chatRoutes(
 
       return reply.code(200).send(validatedResponse);
     } catch (error) {
-      // Check if it's a ZodError
-      if (error && typeof error === 'object' && 'name' in error && error.name === 'ZodError') {
+      if (error instanceof ZodError) {
         return reply.code(400).send({
           error: 'Validation error',
-          details: (error as { errors: unknown[] }).errors,
+          details: error.errors,
         });
       }
       throw error; // Re-throw for the global error handler

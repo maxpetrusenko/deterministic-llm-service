@@ -50,10 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: apidevtools/openapi-generator-action@v1
+      - uses: actions/setup-node@v4
         with:
-          command: validate
-          input-file: openapi.yaml
-      # Fallback if above doesn't work
-      - run: npm install -g @apidevtools/swagger-cli
-      - run: swagger-cli validate openapi.yaml
+          node-version: '20'
+      - run: npx --yes @apidevtools/swagger-cli validate openapi.yaml
