@@ -6,7 +6,7 @@
 
 Production LLM gateway for routing chat completions through OpenAI or Anthropic with deterministic request handling, retry policy, circuit breakers, rate limits, idempotency, schema validation, structured logs, OpenAPI, and tests.
 
-![Deterministic LLM Service workflow](docs/assets/deterministic-llm-service-workflow-poster.png)
+![Deterministic LLM Service workflow](docs/assets/deterministic-llm-service-workflow.gif)
 
 [Watch the 8-second workflow video](docs/assets/deterministic-llm-service-workflow.mp4)
 
